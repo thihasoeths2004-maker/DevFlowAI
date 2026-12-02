@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+
+# Virtual environment
+.venv/
+
+# Testing and linting
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# IDE
+.vscode/
+.idea/
+
+# VS Code extension dependencies and generated files
+node_modules/
+/vscode-extension/devflow-ai/out/
+.vscode-test/
+
+# Generated ProjectLens code index
+/projectlens-code-index.json
+
+/tools/DevFlow.CodeAnalysis/bin/
+/tools/DevFlow.CodeAnalysis/obj/
