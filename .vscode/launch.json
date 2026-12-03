@@ -1,0 +1,18 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Run DevFlow Extension",
+      "type": "extensionHost",
+      "request": "launch",
+      "runtimeExecutable": "${execPath}",
+      "args": [
+        "--extensionDevelopmentPath=${workspaceFolder}/vscode-extension/devflow-ai"
+      ],
+      "outFiles": [
+        "${workspaceFolder}/vscode-extension/devflow-ai/out/**/*.js"
+      ],
+      "preLaunchTask": "DevFlow: Compile Extension"
+    }
+  ]
+}

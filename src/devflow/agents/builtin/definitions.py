@@ -1,8 +1,8 @@
-
 from devflow.core.contracts import (
     AgentDefinition,
     AgentImplementation,
 )
+
 
 def get_builtin_agent_definitions() -> list[AgentDefinition]:
     """Return the definitions of all built-in DevFlow agents."""
@@ -19,8 +19,7 @@ def get_builtin_agent_definitions() -> list[AgentDefinition]:
             implementation=AgentImplementation(
                 type="builtin",
                 target=(
-                    "devflow.agents.builtin.requirement_analyst:"
-                    "RequirementAnalystAgent"
+                    "devflow.agents.builtin.requirement_analyst:RequirementAnalystAgent"
                 ),
             ),
             instructions=(
@@ -35,9 +34,8 @@ def get_builtin_agent_definitions() -> list[AgentDefinition]:
             ],
             input_contract="software_requirement_v1",
             output_contract="requirement_analysis_v1",
-            model_profile="default-copilot",
+            model_profile="default",
         ),
-
         AgentDefinition(
             id="feature-developer",
             name="Feature Developer",
@@ -49,8 +47,7 @@ def get_builtin_agent_definitions() -> list[AgentDefinition]:
             implementation=AgentImplementation(
                 type="builtin",
                 target=(
-                    "devflow.agents.builtin.feature_developer:"
-                    "FeatureDeveloperAgent"
+                    "devflow.agents.builtin.feature_developer:FeatureDeveloperAgent"
                 ),
             ),
             instructions=(
@@ -65,9 +62,8 @@ def get_builtin_agent_definitions() -> list[AgentDefinition]:
             ],
             input_contract="feature_request_v1",
             output_contract="code_changes_v1",
-            model_profile="default-copilot",
+            model_profile="default",
         ),
-
         AgentDefinition(
             id="bug-fix-specialist",
             name="Bug Fix Specialist",
@@ -79,8 +75,7 @@ def get_builtin_agent_definitions() -> list[AgentDefinition]:
             implementation=AgentImplementation(
                 type="builtin",
                 target=(
-                    "devflow.agents.builtin.bug_fix_specialist:"
-                    "BugFixSpecialistAgent"
+                    "devflow.agents.builtin.bug_fix_specialist:BugFixSpecialistAgent"
                 ),
             ),
             instructions=(
@@ -95,9 +90,8 @@ def get_builtin_agent_definitions() -> list[AgentDefinition]:
             ],
             input_contract="bug_report_v1",
             output_contract="code_changes_v1",
-            model_profile="default-copilot",
+            model_profile="default",
         ),
-
         AgentDefinition(
             id="unit-test-generator",
             name="Unit Test Generator",
@@ -109,8 +103,7 @@ def get_builtin_agent_definitions() -> list[AgentDefinition]:
             implementation=AgentImplementation(
                 type="builtin",
                 target=(
-                    "devflow.agents.builtin.unit_test_generator:"
-                    "UnitTestGeneratorAgent"
+                    "devflow.agents.builtin.unit_test_generator:UnitTestGeneratorAgent"
                 ),
             ),
             instructions=(
@@ -126,9 +119,8 @@ def get_builtin_agent_definitions() -> list[AgentDefinition]:
             ],
             input_contract="test_generation_request_v1",
             output_contract="test_generation_v1",
-            model_profile="default-copilot",
+            model_profile="default",
         ),
-
         AgentDefinition(
             id="code-reviewer",
             name="Code Reviewer",
@@ -139,10 +131,7 @@ def get_builtin_agent_definitions() -> list[AgentDefinition]:
             ),
             implementation=AgentImplementation(
                 type="builtin",
-                target=(
-                    "devflow.agents.builtin.code_reviewer:"
-                    "CodeReviewerAgent"
-                ),
+                target=("devflow.agents.builtin.code_reviewer:CodeReviewerAgent"),
             ),
             instructions=(
                 "Review the actual code changes. Identify concrete "
@@ -156,40 +145,35 @@ def get_builtin_agent_definitions() -> list[AgentDefinition]:
             ],
             input_contract="code_review_request_v1",
             output_contract="code_review_v1",
-            model_profile="default-copilot",
+            model_profile="default",
         ),
-
-
-AgentDefinition(
-    id="deployment-agent",
-    name="Deployment Agent",
-    category="deployment",
-    description=(
-        "Prepares and validates deployment configurations, "
-        "containerization, and CI/CD workflows for the project."
-    ),
-    implementation=AgentImplementation(
-        type="builtin",
-        target=(
-            "devflow.agents.builtin.deployment:"
-            "DeploymentAgent"
+        AgentDefinition(
+            id="deployment-agent",
+            name="Deployment Agent",
+            category="deployment",
+            description=(
+                "Prepares and validates deployment configurations, "
+                "containerization, and CI/CD workflows for the project."
+            ),
+            implementation=AgentImplementation(
+                type="builtin",
+                target=("devflow.agents.builtin.deployment:DeploymentAgent"),
+            ),
+            instructions=(
+                "Inspect the project architecture and deployment requirements. "
+                "Prepare appropriate deployment configurations, Dockerfiles, "
+                "and CI/CD workflows. Identify missing configuration and "
+                "potential deployment risks. Never deploy to an environment "
+                "without explicit human approval."
+            ),
+            capabilities=[
+                "workspace_read",
+                "code_search",
+                "deployment_analysis",
+                "deployment_config_generation",
+            ],
+            input_contract="deployment_request_v1",
+            output_contract="deployment_plan_v1",
+            model_profile="default",
         ),
-    ),
-    instructions=(
-        "Inspect the project architecture and deployment requirements. "
-        "Prepare appropriate deployment configurations, Dockerfiles, "
-        "and CI/CD workflows. Identify missing configuration and "
-        "potential deployment risks. Never deploy to an environment "
-        "without explicit human approval."
-    ),
-    capabilities=[
-        "workspace_read",
-        "code_search",
-        "deployment_analysis",
-        "deployment_config_generation",
-    ],
-    input_contract="deployment_request_v1",
-    output_contract="deployment_plan_v1",
-    model_profile="default-copilot",
-),
     ]

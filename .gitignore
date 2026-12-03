@@ -10,6 +10,8 @@ build/
 
 # Testing and linting
 .pytest_cache/
+.pytest-tmp/
+.pytest-regression/
 .ruff_cache/
 .coverage
 htmlcov/
@@ -21,15 +23,20 @@ htmlcov/
 
 # IDE
 .vscode/
+!/.vscode/
+/.vscode/*
+!/.vscode/launch.json
+!/.vscode/tasks.json
 .idea/
 
 # VS Code extension dependencies and generated files
 node_modules/
+.npm-cache/
 /vscode-extension/devflow-ai/out/
-.vscode-test/
 
 # Generated ProjectLens code index
 /projectlens-code-index.json
+/devflow-projects.json
 
 /tools/DevFlow.CodeAnalysis/bin/
 /tools/DevFlow.CodeAnalysis/obj/

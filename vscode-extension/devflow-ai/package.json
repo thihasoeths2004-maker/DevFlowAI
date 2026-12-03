@@ -1,7 +1,7 @@
 {
   "name": "devflow-ai",
   "displayName": "DevFlow AI",
-  "description": "Multi-agent software development framework",
+  "description": "Project evidence and workflow inspection for Copilot through MCP.",
   "version": "0.0.1",
   "engines": {
     "vscode": "^1.146.0"
@@ -10,27 +10,14 @@
     "Other"
   ],
   "activationEvents": [
-    "onStartupFinished",
-    "onCommand:devflow-ai.testCopilotConnection",
-    "onCommand:devflow-ai.testPythonCopilotBridge",
-    "onCommand:devflow-ai.runRequirementAnalyst",
-    "onLanguageModelTool:devflow_project_context",
-    "onLanguageModelTool:devflow_workflow_files"
+    "onStartupFinished"
   ],
   "main": "./out/extension.js",
   "contributes": {
     "commands": [
       {
-        "command": "devflow-ai.testCopilotConnection",
-        "title": "DevFlow AI: Test Copilot Connection"
-      },
-      {
-        "command": "devflow-ai.testPythonCopilotBridge",
-        "title": "DevFlow AI: Test Python/Copilot Bridge"
-      },
-      {
-        "command": "devflow-ai.runRequirementAnalyst",
-        "title": "DevFlow AI: Run Requirement Analyst"
+        "command": "devflow-ai.selectProject",
+        "title": "DevFlow AI: Select Project"
       }
     ],
     "chatAgents": [
@@ -47,59 +34,23 @@
         "label": "DevFlow AI"
       }
     ],
-    "languageModelTools": [
-      {
-        "name": "devflow_project_context",
-        "displayName": "DevFlow Project Context",
-        "toolReferenceName": "projectContext",
-        "icon": "$(folder-opened)",
-        "canBeReferencedInPrompt": true,
-        "userDescription": "Retrieve evidence for requirement analysis from the open project.",
-        "modelDescription": "Retrieve DevFlow's read-only project evidence and relevant, bounded source excerpts for the user's requirement from the project opened in this VS Code window. Use it once per new analysis request, then cite the returned source paths. If the user cancels, stop and report that no context was collected.",
-        "inputSchema": {
-          "type": "object",
-          "properties": {
-            "requirement": {
-              "type": "string",
-              "description": "The user's software requirement or investigation question, resolved using the conversation.",
-              "minLength": 1
-            }
-          },
-          "required": [
-            "requirement"
-          ],
-          "additionalProperties": false
-        }
-      },
-      {
-        "name": "devflow_workflow_files",
-        "displayName": "DevFlow GitHub Workflow Files",
-        "toolReferenceName": "workflowFiles",
-        "icon": "$(git-branch)",
-        "canBeReferencedInPrompt": true,
-        "userDescription": "List tracked workflow files in the open project or on its GitHub default branch.",
-        "modelDescription": "List GitHub Actions workflow file paths from the selected local commit or the default branch of its GitHub remote. Default to local inspection. Use remote_default only when the user asks for the GitHub default branch. Report the branch and exact inspected commit. This tool reads Git and does not retrieve run status.",
-        "inputSchema": {
-          "type": "object",
-          "properties": {
-            "scope": {
-              "type": "string",
-              "enum": [
-                "local",
-                "remote_default"
-              ],
-              "description": "Use local for the current checkout or remote_default for the GitHub default branch via SSH."
-            },
-            "remote": {
-              "type": "string",
-              "minLength": 1,
-              "description": "Git remote name for remote_default when the user specifies one."
-            }
-          },
-          "additionalProperties": false
+    "configuration": {
+      "title": "DevFlow AI",
+      "properties": {
+        "devflow.installationPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Absolute path to the DevFlow checkout. Required for packaged extensions. Development runs use the enclosing checkout."
+        },
+        "devflow.pythonPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Absolute path to a Python interpreter with DevFlow dependencies installed. Defaults to the checkout's .venv."
         }
       }
-    ]
+    }
   },
   "scripts": {
     "vscode:prepublish": "npm run compile",
@@ -107,21 +58,20 @@
     "watch": "tsc -watch -p ./",
     "pretest": "npm run compile && npm run lint",
     "lint": "eslint src",
-    "test": "vscode-test"
+    "test": "node --test test/*.test.cjs"
   },
   "devDependencies": {
     "@types/vscode": "^1.146.0",
-    "@types/mocha": "^10.0.10",
     "@types/node": "24.x",
     "typescript-eslint": "^8.61.1",
     "eslint": "^10.5.0",
-    "typescript": "^6.0.3",
-    "@vscode/test-cli": "^0.0.15",
-    "@vscode/test-electron": "^3.0.0"
+    "typescript": "^6.0.3"
   },
-  "overrides": {
-    "diff": "^8.0.4",
-    "serialize-javascript": "^7.0.6"
-  },
-  "publisher": "devflow-ai"
+  "publisher": "devflow-ai",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "DevFlow starts a local MCP server only in trusted workspaces."
+    }
+  }
 }

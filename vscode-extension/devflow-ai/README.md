@@ -1,71 +1,52 @@
-# devflow-aidevflow-ai README
+# DevFlow AI VS Code extension
 
-This is the README for your extension "devflow-aidevflow-ai". After writing up a brief description, we recommend including the following sections.
+This extension configures DevFlow's Python MCP server and selects the target workspace. It supplies **DevFlow Requirement Analyst** and **DevFlow Git Assistant** in Copilot Chat.
 
-## Features
+## Start
 
-Describe specific features of your extension including screenshots of your extension in action. Image paths are relative to this README file.
+1. Install the Python dependencies in the DevFlow checkout's .venv.
+2. Run `npm ci` and `npm test` in this extension folder.
+3. Open the DevFlow root in VS Code. Press F5 with **Run DevFlow Extension**.
+4. Open your target project in the Development Host and trust the workspace.
+5. Start/approve **devflow-workflows** in VS Code's MCP controls.
+6. Select the matching DevFlow assistant in Copilot Chat.
 
-For example if there is an image subfolder under your extension project workspace:
+For a packaged extension, set `devflow.installationPath` to the absolute DevFlow checkout. Optionally set `devflow.pythonPath`. A single local folder is selected automatically; use **DevFlow AI: Select Project** for multiple roots. Check **Output > DevFlow AI** for configuration errors. Restart the MCP server after Python code changes.
 
-\!\[feature X\]\(images/feature-x.png\)
+## Requirement Analyst
 
-> Tip: Many popular extensions utilize animations. This is an excellent way to show off your extension! We recommend short, focused animations that are easy to follow.
+The existing Python Requirement Analyst is unchanged. `run_devflow_agent` accepts `agent_id: "requirement-analyst"`, asks for source-sharing consent, collects bounded evidence, and uses the existing registry/runtime and model adapter. Approve model access when requested. This requires a compatible host supporting MCP model requests; Git tools do not require that capability. The host selects the model. No custom bridge or separate API key is used.
 
-## Requirements
+The separate `requirement_context` tool only retrieves bounded evidence; it does not execute the Python agent.
 
-If you have any requirements or dependencies, add a section describing those and how to install and configure them.
+## Git Assistant
 
-## Extension Settings
+Its tools are:
 
-Include if your extension adds any VS Code settings through the `contributes.configuration` extension point.
+- `github_repository`: discover GitHub from the selected folder's Git settings; show branch, commit, and changed filenames.
+- `workflow_files`: list committed workflow paths, locally or on the remote default branch.
+- `git_fetch`: update remote-tracking branches without merging or changing working files.
+- `git_push`: review all pending commits and their full combined diff, ask human approval, then normal-push the exact reviewed commit to the same existing remote branch.
 
-For example:
+Try these requests separately:
 
-This extension contributes the following settings:
+```text
+Identify this repository and show its branch and changed filenames.
+List committed workflow files on this branch.
+Fetch updates without pulling or merging.
+Push my committed changes. Show the destination and all pending commits for approval.
+```
 
-* `myExtension.enable`: Enable/disable this extension.
-* `myExtension.thing`: Set to `blah` to do something.
+The CI workflow is manually authored in the target project. The Python GitHub assessment agent and automatic workflow draft/publication system have been removed. Git operations do not call Requirement Analyst.
 
-## Known Issues
+Push never stages or commits files. Uncommitted and staged-only changes are excluded; earlier unpushed commits are included. Detached, new, behind/diverged, changed-during-review, and oversized pushes are refused. There is no force-push, pull, merge, branch-creation, deployment, or live Actions log/status tool. Standard GitHub HTTPS/SSH remotes and existing Git credentials are required. Check CI in GitHub using the returned link; a successful push is not a successful build.
 
-Calling out known issues can help limit users opening duplicate issues against your extension.
+See [the repository demo guide](../../docs/GITHUB_ACTIONS_DEMO.md).
 
-## Release Notes
+## Tests
 
-Users appreciate release notes as you update your extension.
+```powershell
+npm test
+```
 
-### 1.0.0
-
-Initial release of ...
-
-### 1.0.1
-
-Fixed issue #.
-
-### 1.1.0
-
-Added features X, Y, and Z.
-
----
-
-## Following extension guidelines
-
-Ensure that you've read through the extensions guidelines and follow the best practices for creating your extension.
-
-* [Extension Guidelines](https://code.visualstudio.com/api/references/extension-guidelines)
-
-## Working with Markdown
-
-You can author your README using Visual Studio Code. Here are some useful editor keyboard shortcuts:
-
-* Split the editor (`Cmd+\` on macOS or `Ctrl+\` on Windows and Linux).
-* Toggle preview (`Shift+Cmd+V` on macOS or `Shift+Ctrl+V` on Windows and Linux).
-* Press `Ctrl+Space` (Windows, Linux, macOS) to see a list of Markdown snippets.
-
-## For more information
-
-* [Visual Studio Code's Markdown Support](http://code.visualstudio.com/docs/languages/markdown)
-* [Markdown Syntax Reference](https://help.github.com/articles/markdown-basics/)
-
-**Enjoy!**
+Tests compile TypeScript, run ESLint, and check extension setup with a mocked VS Code API. Live Copilot discovery and a real GitHub Actions run require manual rehearsal.

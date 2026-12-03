@@ -1,222 +1,338 @@
-"""Serve DevFlow's workflow inspection and requirement analysis tools over MCP."""
+"""Inspect committed workflow paths without changing the target repository."""
 
-import json
 import os
-from pathlib import Path
 import re
-import sys
+import subprocess
+from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
-from typing import Annotated, Any, Literal
-
-from anyio import fail_after, run_process
-from mcp.server.fastmcp import Context, FastMCP
-from mcp.server.fastmcp.exceptions import ToolError
-from mcp.shared.exceptions import McpError
-from mcp.types import ToolAnnotations
-from pydantic import BaseModel, Field
-
-from devflow.execution.github_actions import (
-    GitHubActionsInspectionError,
-    inspect_github_actions,
-)
+from typing import Any
 
 
-server = FastMCP("DevFlow GitHub Workflows")
-
-MAX_CONTEXT_BYTES = 8_192
-MAX_CONTEXT_FILES = 6
+class GitHubActionsInspectionError(Exception):
+    """Raised when a repository or its workflow paths cannot be inspected."""
 
 
-class SourceSharingConsent(BaseModel):
-    share_source_excerpts: bool = Field(
-        default=False,
-        title="Send selected source excerpts to Copilot for this request",
-    )
-
-
-@server.tool(
-    title="DevFlow GitHub Workflow Files",
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=True),
-)
-def workflow_files(
-    scope: Literal["local", "remote_default"] = "local",
-    remote: str | None = None,
-) -> dict[str, Any]:
-    """List tracked GitHub Actions workflow paths, branch, and exact commit.
-
-    Use local for the current workspace commit. Use remote_default for the
-    configured GitHub remote's default branch over SSH. Pass remote only to
-    select a named Git remote for remote_default. The workspace is set by the
-    server's working directory. Run history and logs are unavailable.
-    """
-    if remote is not None and scope != "remote_default":
-        raise ToolError("A named Git remote requires the remote_default scope.")
-
-    workspace = Path.cwd()
-    try:
-        result = inspect_github_actions(
-            workspace,
-            remote_name=remote,
-            local_only=scope == "local",
-            remote_default_ssh=scope == "remote_default",
+def _network_failure_detail(diagnostic: str) -> str:
+    """Extract known network signatures, never arbitrary stderr or credential values."""
+    signatures = {
+        "could not resolve proxy": "proxy DNS lookup failed",
+        "could not resolve host": "server DNS lookup failed",
+        "unsupported proxy syntax": "invalid proxy address syntax",
+        "unsupported proxy": "unsupported proxy configuration",
+        "connection refused": "connection was refused",
+        "connection timed out": "connection timed out",
+        "connection reset": "connection was reset",
+        "connection was reset": "connection was reset",
+        "network is unreachable": "network is unreachable",
+        "permission denied": "operating system denied the connection",
+        "could not connect to server": "TCP connection could not be established",
+        "proxy connect aborted": "proxy connection aborted",
+        "407": "proxy authentication required (HTTP 407)",
+        "502": "gateway failure (HTTP 502)",
+    }
+    details = list(
+        dict.fromkeys(
+            message for text, message in signatures.items() if text in diagnostic
         )
-    except GitHubActionsInspectionError as exc:
-        raise ToolError(str(exc)) from exc
-
-    return {"workspace": str(workspace), **result}
-
-
-@server.tool(
-    title="DevFlow Project Context",
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=True),
-    structured_output=False,
-)
-async def requirement_context(
-    requirement: Annotated[str, Field(min_length=1)],
-    ctx: Context,
-) -> str:
-    """Retrieve bounded, numbered source excerpts for a requirement in the open workspace."""
-    question = requirement.strip()
-    if not question:
-        raise ToolError("Enter a requirement to analyze.")
-
-    project = Path.cwd().resolve()
-    try:
-        confirmation = await ctx.elicit(
-            message=(f"Project: {project}\n\n"
-                     "DevFlow can send up to six source excerpts to your selected Copilot model. "
-                     "Confirm source sharing for this request."),
-            schema=SourceSharingConsent,
-        )
-    except McpError as exc:
-        raise ToolError("This Chat session could not ask for source-sharing consent.") from exc
-    if confirmation.action != "accept" or not confirmation.data.share_source_excerpts:
-        raise ToolError("Source sharing was cancelled.")
-
-    installation = Path(__file__).resolve().parents[3]
-    arguments = requirement_arguments(installation, project, question)
-    with TemporaryDirectory(prefix="devflow-context-") as directory:
-        context_file = Path(directory) / "project.json"
-        try:
-            with fail_after(90):
-                process = await run_process(
-                    [sys.executable, *arguments, "--context-file", str(context_file)],
-                    cwd=installation,
-                    check=False,
-                )
-        except TimeoutError as exc:
-            raise ToolError("DevFlow source retrieval took more than 90 seconds.") from exc
-        except OSError as exc:
-            raise ToolError(f"Could not start DevFlow source retrieval: {exc}") from exc
-        if process.returncode:
-            stderr = process.stderr.decode("utf-8", errors="replace").strip()
-            details = stderr.splitlines()
-            if details:
-                print(stderr, file=sys.stderr)
-            raise ToolError(details[-1] if details else "DevFlow source retrieval failed.")
-        try:
-            report = json.loads(context_file.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, ValueError) as exc:
-            raise ToolError("DevFlow did not produce readable source evidence.") from exc
-
-    return bounded_evidence(project, report)
-
-
-def requirement_arguments(installation: Path, project: Path, question: str) -> list[str]:
-    profile_path = installation / "devflow-projects.json"
-    try:
-        profiles = json.loads(profile_path.read_text(encoding="utf-8-sig"))
-    except FileNotFoundError:
-        profiles = {}
-    except (OSError, UnicodeError, ValueError) as exc:
-        raise ToolError(f"Could not read {profile_path}: {exc}") from exc
-    if not isinstance(profiles, dict):
-        raise ToolError(f"{profile_path} must map absolute project paths to profiles.")
-
-    profile = next(
-        (value for folder, value in profiles.items()
-         if Path(folder).is_absolute() and Path(os.path.abspath(folder)) == project),
-        {},
     )
-    if not isinstance(profile, dict) or any(
-        key in profile and (not isinstance(profile[key], str) or not profile[key].strip())
-        for key in ("workspace", "codeIndex")
-    ):
-        raise ToolError(f"Invalid analysis profile for {project}.")
-
-    workspace = (project / profile.get("workspace", ".")).resolve()
-    if not workspace.is_relative_to(project) or not workspace.is_dir():
-        raise ToolError(f"The analysis workspace must be inside {project}.")
-
-    arguments = ["-m", "devflow.run_agent", "--agent-id", "requirement-analyst",
-                 f"--prompt={question}", "--workspace", str(workspace)]
-    if workspace != project:
-        arguments.extend(["--source-root", str(project)])
-    if "codeIndex" in profile:
-        index_path = (installation / profile["codeIndex"]).resolve()
-        if not index_path.is_file():
-            raise ToolError(f"Code index file not found: {index_path}")
-        arguments.extend(["--code-index", str(index_path)])
-    return arguments
+    connection = re.search(
+        r"failed to connect to ([a-z0-9.:-]+) port (\d{1,5})", diagnostic
+    )
+    if connection:
+        host = connection[1]
+        destination = (
+            host
+            if host in {"github.com", "localhost", "127.0.0.1", "::1"}
+            else "configured server"
+        )
+        details.insert(0, f"could not connect to {destination} port {connection[2]}")
+    return "; ".join(details) or "network/proxy failure without a recognized signature"
 
 
-def bounded_evidence(project: Path, report: dict[str, Any]) -> str:
-    inspection = report.get("source_inspection", {})
-    records = [record for record in inspection.get("inspected_files", [])
-               if record.get("path") and record.get("content", "").strip()]
-    if not records:
-        raise ToolError("DevFlow found no source excerpts for this question.")
-
-    semantic = report.get("semantic_code_context", {})
-    selected = []
-    for record in records[:MAX_CONTEXT_FILES]:
-        path = record["path"]
-        text = record["content"].removeprefix(f"File: {path}\n")
-        focus = method_start(path, text, semantic.get("matched_symbols", []))
-        selected.append((path, text, focus, record.get("truncated", False)))
-
-    excerpt_limit = 7_000 // len(selected)
-    while selected:
-        excerpts = []
-        for path, text, focus, already_truncated in selected:
-            shortened = len(text) > excerpt_limit
-            if shortened:
-                window = text[focus:focus + excerpt_limit]
-                complete_lines, separator, _ = window.rpartition("\n")
-                text = complete_lines if separator and focus + excerpt_limit < len(text) else window
-            excerpts.append({"path": path, "content": text, "truncated": shortened or already_truncated})
-
-        result = json.dumps({
-            "project": str(project),
-            "roslyn_index_used": "semantic_code_context" in report,
-            "files_omitted": len(records) - len(excerpts),
-            "inspected_files": excerpts,
-        }, ensure_ascii=False, separators=(",", ":"))
-        if len(result.encode("utf-8")) <= MAX_CONTEXT_BYTES:
-            return result
-        if excerpt_limit > 256:
-            excerpt_limit = max(256, int(excerpt_limit * 0.7))
+def _git(workspace: Path, *arguments: str) -> str:
+    operation = next(
+        (
+            argument
+            for argument in arguments
+            if argument
+            in {
+                "ls-remote",
+                "fetch",
+                "push",
+                "rev-parse",
+                "remote",
+                "status",
+                "ls-tree",
+                "log",
+                "diff",
+                "merge-base",
+                "check-ref-format",
+                "init",
+            }
+        ),
+        "command",
+    )
+    try:
+        result = subprocess.run(
+            [
+                "git",
+                "--no-optional-locks",
+                "-c",
+                "core.fsmonitor=false",
+                "-C",
+                str(workspace),
+                *arguments,
+            ],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            timeout=30,
+            check=False,
+            env={
+                **os.environ,
+                "GIT_TERMINAL_PROMPT": "0",
+                "GCM_INTERACTIVE": "Never",
+                "GIT_SSH_COMMAND": "ssh -oBatchMode=yes -oConnectTimeout=10",
+            },
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise GitHubActionsInspectionError(
+            f"Git {operation} timed out after 30 seconds. Check the connection from the VS Code terminal."
+        ) from exc
+    except OSError as exc:
+        raise GitHubActionsInspectionError(
+            f"Git {operation} could not start. Check Git installation and VS Code's PATH."
+        ) from exc
+    if result.returncode:
+        # Classify stderr using fixed messages; never expose raw credentials or URLs.
+        diagnostic = result.stderr.lower()
+        if any(
+            term in diagnostic
+            for term in (
+                "authentication failed",
+                "could not read username",
+                "could not read password",
+                "terminal prompts disabled",
+                "permission denied (publickey)",
+                "logon failed",
+                "cannot prompt",
+                "interactive prompts disabled",
+            )
+        ):
+            reason = (
+                "Git authentication failed or needs interactive sign-in. DevFlow runs Git without "
+                "interactive prompts. Authenticate Git in the same VS Code window's terminal, then retry."
+            )
+        elif (
+            "repository not found" in diagnostic
+            or "403" in diagnostic
+            or "access denied" in diagnostic
+        ):
+            reason = "GitHub denied repository access. Check the remote and the account's repository permissions."
+        elif any(
+            term in diagnostic
+            for term in (
+                "could not resolve",
+                "failed to connect",
+                "unable to connect",
+                "connection timed out",
+                "connection was reset",
+                "connection reset",
+                "network is unreachable",
+                "proxy",
+            )
+        ):
+            reason = (
+                "Network failure detail: "
+                + _network_failure_detail(diagnostic)
+                + ". Check connectivity from the MCP server process."
+            )
+        elif "certificate" in diagnostic or "ssl" in diagnostic or "tls" in diagnostic:
+            reason = "TLS/certificate connection failed. Check Git's certificate and network configuration; do not disable verification."
+        elif any(
+            term in diagnostic
+            for term in ("non-fast-forward", "fetch first", "stale info")
+        ):
+            reason = "The remote branch cannot accept a normal forward push. Fetch and review the branch history."
+        elif any(
+            term in diagnostic
+            for term in (
+                "protected branch",
+                "repository rule",
+                "gh013",
+                "gh006",
+                "hook declined",
+            )
+        ):
+            reason = "GitHub branch protection or repository rules rejected the push. Follow the repository's required review process."
+        elif any(
+            term in diagnostic
+            for term in (
+                "needed a single revision",
+                "unknown revision",
+                "bad revision",
+                "not a valid object name",
+                "invalid object name",
+            )
+        ):
+            reason = "The requested commit is unavailable locally. Check that the repository has a commit and fetch missing objects if needed."
         else:
-            selected.pop()
-
-    raise ToolError("The source excerpts could not fit within the Chat response limit.")
-
-
-def method_start(path: str, text: str, symbols: list[dict[str, Any]]) -> int:
-    path = path.replace("\\", "/").casefold()
-    for symbol in symbols:
-        start_line = symbol.get("start_line")
-        if (str(symbol.get("kind", "")).casefold() != "method"
-                or type(start_line) is not int or start_line < 1):
-            continue
-        symbol_path = str(symbol.get("file_path", "")).replace("\\", "/").casefold()
-        if path != symbol_path and not path.endswith(f"/{symbol_path}") and not symbol_path.endswith(f"/{path}"):
-            continue
-        match = re.search(rf"^L{start_line}:", text, re.MULTILINE)
-        if match:
-            return match.start()
-    return 0
+            reason = "Git failed without a recognized diagnostic. Run the equivalent Git command in the VS Code terminal to see its full error."
+        raise GitHubActionsInspectionError(
+            f"Git {operation} failed (exit {result.returncode}). {reason}"
+        )
+    return result.stdout
 
 
-if __name__ == "__main__":
-    server.run(transport="stdio")
+def _workflow_paths(repository: Path, commit: str) -> list[str]:
+    paths = _git(
+        repository,
+        "ls-tree",
+        "-r",
+        "-z",
+        "--name-only",
+        commit,
+        "--",
+        ".github/workflows",
+    )
+    return sorted(
+        value
+        for value in paths.split("\0")
+        if value
+        and PurePosixPath(value).parent == PurePosixPath(".github/workflows")
+        and PurePosixPath(value).suffix in {".yml", ".yaml"}
+    )
+
+
+def parse_github_remote(value: str) -> dict[str, str]:
+    """Read a GitHub identity from an HTTPS or SSH remote without exposing credentials."""
+    match = re.fullmatch(
+        r"(https://github\.com/|git@github\.com:|ssh://git@github\.com/)([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)",
+        value,
+    )
+    if match is None:
+        raise GitHubActionsInspectionError(
+            "Use a GitHub HTTPS or SSH remote without embedded credentials, query parameters, or a custom host."
+        )
+    owner, name = match[2], match[3].removesuffix(".git")
+    if owner in {".", ".."} or not name or name in {".", ".."}:
+        raise GitHubActionsInspectionError(
+            "The GitHub remote has an invalid repository name."
+        )
+    return {
+        "repository": f"{owner}/{name}",
+        "web_url": f"https://github.com/{owner}/{name}",
+        "url": value,
+        "transport": "https" if match[1].startswith("https") else "ssh",
+    }
+
+
+def repository_info(
+    workspace: str | Path, remote_name: str | None = None
+) -> dict[str, Any]:
+    """Discover the selected repository, remote, commit, and working-tree status."""
+    root = Path(workspace).expanduser().resolve()
+    if not root.is_dir():
+        raise GitHubActionsInspectionError(
+            "The project workspace must be an existing directory."
+        )
+    repository = Path(_git(root, "rev-parse", "--show-toplevel").strip()).resolve()
+    remotes = _git(repository, "remote").splitlines()
+    selected = remote_name or (
+        "origin" if "origin" in remotes else remotes[0] if len(remotes) == 1 else None
+    )
+    if selected is None or selected not in remotes or selected.startswith("-"):
+        raise GitHubActionsInspectionError(
+            "Choose an existing Git remote; no unambiguous default remote was found."
+        )
+    details = parse_github_remote(
+        _git(repository, "remote", "get-url", selected).strip()
+    )
+    push = parse_github_remote(
+        _git(repository, "remote", "get-url", "--push", selected).strip()
+    )
+    branch = _git(repository, "rev-parse", "--abbrev-ref", "HEAD").strip()
+    status = _git(repository, "status", "--short")
+    return {
+        "workspace": str(repository),
+        "remote": selected,
+        **details,
+        "push_repository": push["repository"],
+        "push_url": push["url"],
+        "branch": None if branch == "HEAD" else branch,
+        "commit": _git(repository, "rev-parse", "--verify", "HEAD^{commit}").strip(),
+        "working_tree_dirty": bool(status),
+        "changes": status.splitlines()[:40],
+    }
+
+
+def inspect_github_actions(
+    workspace: str | Path,
+    *,
+    remote_name: str | None = None,
+    local_only: bool = True,
+    remote_default: bool = False,
+) -> dict[str, Any]:
+    """Inspect HEAD locally, or fetch the GitHub default branch into a temporary bare repo.
+
+    Local results describe committed paths, including on detached HEAD. Remote
+    inspection never fetches into, checks out, or updates the user's repository.
+    Neither mode retrieves workflow run history or logs.
+    """
+    if local_only == remote_default:
+        raise GitHubActionsInspectionError("Select exactly one inspection scope.")
+    if remote_name is not None and local_only:
+        raise GitHubActionsInspectionError(
+            "A named remote requires remote_default scope."
+        )
+    root = Path(workspace).expanduser().resolve()
+    if not root.is_dir():
+        raise GitHubActionsInspectionError(
+            "The project workspace must be an existing directory."
+        )
+    repository = Path(_git(root, "rev-parse", "--show-toplevel").strip())
+
+    if local_only:
+        commit = _git(repository, "rev-parse", "--verify", "HEAD^{commit}").strip()
+        branch = _git(repository, "rev-parse", "--abbrev-ref", "HEAD").strip()
+        return {
+            "source": "local",
+            "branch": None if branch == "HEAD" else branch,
+            "commit": commit,
+            "workflow_files": _workflow_paths(repository, commit),
+            "run_status": "unavailable",
+        }
+
+    details = repository_info(repository, remote_name)
+    selected, url = details["remote"], details["url"]
+    with TemporaryDirectory(prefix="devflow-workflows-") as directory:
+        temporary = Path(directory)
+        _git(temporary, "init", "--bare", ".")
+        head = _git(temporary, "ls-remote", "--symref", url, "HEAD")
+        match = re.search(r"^ref: refs/heads/(.+)\tHEAD$", head, re.MULTILINE)
+        if match is None:
+            raise GitHubActionsInspectionError(
+                "The GitHub remote did not advertise a default branch."
+            )
+        branch = match[1]
+        _git(
+            temporary,
+            "fetch",
+            "--depth=1",
+            "--no-tags",
+            "--",
+            url,
+            f"refs/heads/{branch}",
+        )
+        commit = _git(temporary, "rev-parse", "--verify", "FETCH_HEAD^{commit}").strip()
+        return {
+            "source": "remote_default",
+            "remote": selected,
+            "branch": branch,
+            "commit": commit,
+            "workflow_files": _workflow_paths(temporary, commit),
+            "run_status": "unavailable",
+        }

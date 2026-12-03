@@ -1,0 +1,15 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "DevFlow: Compile Extension",
+      "type": "npm",
+      "script": "compile",
+      "path": "vscode-extension/devflow-ai",
+      "problemMatcher": "$tsc",
+      "presentation": {
+        "reveal": "silent"
+      }
+    }
+  ]
+}
