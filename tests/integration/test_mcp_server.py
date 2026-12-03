@@ -6,8 +6,11 @@ import os
 import subprocess
 import sys
 from datetime import timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Thread
 
+import pytest
 from anyio import fail_after
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
@@ -149,7 +152,119 @@ def test_mcp_tools_work_without_the_extension_or_a_model_provider(tmp_path):
     asyncio.run(exercise())
 
 
-def test_requirement_analyst_uses_model_requests_over_mcp(tmp_path):
+def test_python_agent_uses_connected_vscode_model_without_mcp_sampling(tmp_path):
+    (tmp_path / "login.py").write_text("def login():\n    return True\n")
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname="demo"\nversion="0.1.0"\nrequires-python=">=3.11"\n'
+    )
+    subprocess.run(["git", "init", str(tmp_path)], check=True, capture_output=True)
+    installation = Path(__file__).resolve().parents[2]
+    received = []
+    state = {"mode": "success"}
+    token = "a" * 64
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            assert self.path == "/generate"
+            assert self.headers["Authorization"] == f"Bearer {token}"
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            received.append(request)
+            payload = json.dumps(
+                {
+                    "model": "vscode-api-fixture",
+                    "content": "invalid JSON"
+                    if state["mode"] == "invalid"
+                    else json.dumps(
+                        {
+                            "summary": "Add email verification.",
+                            "evidence_files": ["login.py"],
+                        }
+                    ),
+                }
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, *_args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as connector:
+        thread = Thread(target=connector.serve_forever, daemon=True)
+        thread.start()
+        parameters = StdioServerParameters(
+            command=sys.executable,
+            args=["-m", "devflow.mcp_server"],
+            cwd=installation,
+            env={
+                **os.environ,
+                "PYTHONPATH": str(installation / "src"),
+                "DEVFLOW_INSTALLATION": str(tmp_path),
+                "DEVFLOW_MCP_WORKSPACE": str(tmp_path),
+                "DEVFLOW_MODEL_ENDPOINT": f"http://127.0.0.1:{connector.server_port}/generate",
+                "DEVFLOW_MODEL_TOKEN": token,
+                "PYTHONIOENCODING": "utf-8",
+                "PYTHONUTF8": "1",
+            },
+        )
+
+        async def exercise():
+            async def consent(_context, _parameters):
+                return ElicitResult(
+                    action="cancel" if state["mode"] == "cancel" else "accept",
+                    content=None
+                    if state["mode"] == "cancel"
+                    else {"share_source_excerpts": True},
+                )
+
+            with fail_after(40):
+                async with (
+                    stdio_client(parameters) as (reader, writer),
+                    # No sampling callback: the Python agent must use the connector.
+                    ClientSession(
+                        reader, writer, elicitation_callback=consent
+                    ) as session,
+                ):
+                    await session.initialize()
+                    inputs = {
+                        "agent_id": "requirement-analyst",
+                        "request": "Add email verification to login",
+                    }
+                    completed = await session.call_tool("run_devflow_agent", inputs)
+                    assert not completed.isError, completed.content
+                    result = json.loads(completed.content[0].text)
+                    assert result["status"] == "succeeded"
+                    assert result["metadata"]["model_provider"] == "copilot-vscode"
+                    assert result["metadata"]["model"] == "vscode-api-fixture"
+                    assert (
+                        result["metadata"]["output_contract"]
+                        == "requirement_analysis_v1"
+                    )
+                    assert result["output"]["summary"] == "Add email verification."
+                    assert "Return valid JSON only" in received[0]["prompt"]
+                    assert "REQUIRED RESPONSE JSON SCHEMA" in received[0]["prompt"]
+                    assert "login.py" in received[0]["prompt"]
+                    state["mode"] = "invalid"
+                    failed = await session.call_tool("run_devflow_agent", inputs)
+                    failure = json.loads(failed.content[0].text)
+                    assert failure["status"] == "failed"
+                    assert failure["errors"][0]["code"] == "VALUEERROR"
+                    state["mode"] = "cancel"
+                    cancelled = await session.call_tool("run_devflow_agent", inputs)
+                    assert cancelled.isError
+                    assert len(received) == 2
+
+        try:
+            asyncio.run(exercise())
+        finally:
+            connector.shutdown()
+            thread.join(timeout=5)
+
+
+@pytest.mark.parametrize("reply_role", ["assistant", "user"])
+def test_requirement_analyst_uses_model_requests_over_mcp(tmp_path, reply_role):
     agent_id = "requirement-analyst"
     (tmp_path / "login.py").write_text(
         'def login():\n    password = "fixture-secret"\n',
@@ -204,12 +319,26 @@ def test_requirement_analyst_uses_model_requests_over_mcp(tmp_path):
 
         async def model_reply(context, params):
             sampled_requests.append(params)
+            # Verify the model can see the rules without relying on systemPrompt.
+            body = params.messages[0].content.text
+            assert "Return valid JSON only" in body
+            assert "REQUIRED RESPONSE JSON SCHEMA:" in body
+            assert '"summary"' in body
             if mode == "declined":
                 return ErrorData(
                     code=-32603, message="Model access declined by the host"
                 )
+            if mode == "host_cancelled":
+                return CreateMessageResult(
+                    role="user",
+                    model="",
+                    stopReason="cancelled",
+                    content=TextContent(
+                        type="text", text="The user cancelled the request."
+                    ),
+                )
             return CreateMessageResult(
-                role="assistant",
+                role=reply_role,
                 model="host-test-model",
                 stopReason="endTurn",
                 content=TextContent(
@@ -287,6 +416,7 @@ def test_requirement_analyst_uses_model_requests_over_mcp(tmp_path):
                 for failure_mode, code in [
                     ("invalid", "VALUEERROR"),
                     ("declined", "COPILOTMODELERROR"),
+                    ("host_cancelled", "COPILOTMODELERROR"),
                 ]:
                     mode = failure_mode
                     failed = await session.call_tool("run_devflow_agent", inputs)
@@ -297,7 +427,7 @@ def test_requirement_analyst_uses_model_requests_over_mcp(tmp_path):
                 cancelled = await session.call_tool("run_devflow_agent", inputs)
                 assert cancelled.isError
                 assert "cancelled" in cancelled.content[0].text.lower()
-                assert len(sampled_requests) == 3
+                assert len(sampled_requests) == 4
 
                 # Closing one provider must leave the shared MCP session usable.
                 mode = "success"
@@ -305,6 +435,6 @@ def test_requirement_analyst_uses_model_requests_over_mcp(tmp_path):
                     "requirement_context", {"requirement": "login"}
                 )
                 assert not evidence_only.isError
-                assert len(sampled_requests) == 3
+                assert len(sampled_requests) == 4
 
     asyncio.run(exercise())

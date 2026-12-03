@@ -1,7 +1,8 @@
-
+import json
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
+
 
 class ModelRequest(BaseModel):
     """A request sent to an AI model provider."""
@@ -16,6 +17,21 @@ class ModelRequest(BaseModel):
 
     metadata: dict[str, Any] = Field(default_factory=dict)
 
+    def render_prompt(self) -> str:
+        """Keep agent instructions and JSON requirements consistent across providers."""
+        parts = []
+        if self.system_message:
+            parts.append("DEVFLOW AGENT INSTRUCTIONS:\n" + self.system_message)
+        parts.append(self.prompt)
+        if self.response_schema:
+            parts.append(
+                "REQUIRED RESPONSE JSON SCHEMA:\n"
+                + json.dumps(self.response_schema, ensure_ascii=True)
+                + "\nReturn one JSON value matching this schema, without Markdown or commentary."
+            )
+        return "\n\n".join(parts)
+
+
 class ModelResponse(BaseModel):
     """A normalized response returned by a model provider."""
 
@@ -29,6 +45,7 @@ class ModelResponse(BaseModel):
 
     usage: dict[str, Any] = Field(default_factory=dict)
     metadata: dict[str, Any] = Field(default_factory=dict)
+
 
 class ModelProfile(BaseModel):
     """Configuration for a particular model provider setup."""

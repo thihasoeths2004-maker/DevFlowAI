@@ -152,6 +152,8 @@ def test_requirement_analyst_includes_project_context():
     assert "Python" in model_request.prompt
     assert "FastAPI" in model_request.prompt
     assert "authentication requirement" in model_request.prompt
+    assert model_request.response_schema["type"] == "object"
+    assert "summary" in model_request.response_schema["required"]
 
 def test_requirement_analyst_rejects_invalid_json():
     async def run_test():
@@ -227,3 +229,29 @@ def test_requirement_analyst_receives_inspected_source_files():
     assert "src/auth.py" in model_request.prompt
     assert "class AuthService" in model_request.prompt
     assert "login" in model_request.prompt
+
+
+def test_invalid_response_reports_bounded_diagnostics_without_becoming_success():
+    import json
+
+    reply = "Email verification needs an expiring token. password=private-value " + "x" * 300
+    agent, _ = create_agent(reply)
+    with pytest.raises(ValueError, match="no valid JSON object") as error:
+        asyncio.run(agent.run(AgentRequest(prompt="Analyze verification"), create_context()))
+    diagnostics = json.loads(str(error.value).split("Response diagnostics: ", 1)[1])
+    assert diagnostics["model"] == "fake-model"
+    assert diagnostics["response_characters"] == len(reply)
+    assert diagnostics["response_preview"].startswith("Email verification")
+    assert len(diagnostics["response_preview"]) <= 200
+    assert "private-value" not in str(error.value)
+
+
+def test_response_preview_filters_secrets_before_truncating():
+    text = 'api_key="hidden-key" Bearer hidden-bearer https://user:password@example.com/'
+    text += " -----BEGIN PRIVATE KEY-----\nhidden-private-key\n-----END PRIVATE KEY-----"
+    preview = RequirementAnalystAgent._response_preview(text)
+    assert "hidden-key" not in preview
+    assert "hidden-bearer" not in preview
+    assert "hidden-private-key" not in preview
+    assert "example.com" not in preview
+    assert len(preview) <= 200

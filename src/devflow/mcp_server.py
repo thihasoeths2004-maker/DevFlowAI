@@ -35,6 +35,7 @@ from devflow.execution.github_actions import (
 from devflow.models.contracts import ModelProfile
 from devflow.models.copilot import CopilotModelError, CopilotModelProvider
 from devflow.models.registry import ModelRegistry
+from devflow.models.vscode_copilot import VSCodeCopilotProvider
 
 server = FastMCP("DevFlow GitHub Workflows")
 
@@ -211,16 +212,21 @@ async def run_devflow_agent(
     request: Annotated[str, Field(min_length=1)],
     ctx: Context,
 ) -> dict[str, Any]:
-    """Run the Python Requirement Analyst with source evidence and a host model request.
+    """Run the Python Requirement Analyst with evidence and a connected Copilot model.
 
-    Requires model-request support and source-sharing consent. Returns a checked
+    Requires a connected VS Code model or MCP sampling, and source-sharing consent. Returns a checked
     AgentResult. This tool never edits project files or performs Git operations.
     """
     question = request.strip()
     if not question:
         raise ToolError("Enter a requirement to analyze.")
     try:
-        provider = CopilotModelProvider(ctx.session, ctx.request_id)
+        endpoint = os.environ.get("DEVFLOW_MODEL_ENDPOINT")
+        token = os.environ.get("DEVFLOW_MODEL_TOKEN")
+        if endpoint is not None or token is not None:
+            provider = VSCodeCopilotProvider(endpoint or "", token or "")
+        else:
+            provider = CopilotModelProvider(ctx.session, ctx.request_id)
     except CopilotModelError as exc:
         raise ToolError(str(exc)) from exc
 
@@ -236,7 +242,7 @@ async def run_devflow_agent(
     models.register_profile(
         ModelProfile(
             id="default",
-            name="Copilot through MCP",
+            name="Connected Copilot model",
             provider_id=provider.provider_id,
         )
     )

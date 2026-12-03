@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { CopilotModelConnector } from './copilotModel';
 
 const providerId = 'devflow.projectTools';
 const selectedProjectKey = 'devflow.selectedProject';
@@ -29,10 +30,24 @@ function installationPaths(extensionPath: string): { root: string; python: strin
 export function activate(context: vscode.ExtensionContext): void {
     const output = vscode.window.createOutputChannel('DevFlow AI');
     const changed = new vscode.EventEmitter<void>();
-    context.subscriptions.push(output, changed);
+    const modelConnector = new CopilotModelConnector(context.globalState);
+    context.subscriptions.push(output, changed, modelConnector);
 
-    // The extension configures MCP only. Copilot calls Python tools through MCP.
+    // Copilot calls Python tools through MCP; the connector handles model replies only.
     context.subscriptions.push(
+        vscode.commands.registerCommand('devflow-ai.connectCopilotModel', async () => {
+            try {
+                if (await modelConnector.connect()) {
+                    changed.fire();
+                    output.appendLine('Copilot model connection tested and enabled for Python agents.');
+                    await vscode.window.showInformationMessage('DevFlow model connected and saved. Python agents will use it automatically.');
+                }
+            } catch (error: unknown) {
+                const message = error instanceof Error ? error.message : 'Unknown model connection error.';
+                output.appendLine(`Copilot model connection failed: ${message}`);
+                await vscode.window.showErrorMessage(message);
+            }
+        }),
         vscode.workspace.onDidChangeWorkspaceFolders(() => changed.fire()),
         vscode.workspace.onDidGrantWorkspaceTrust(() => changed.fire()),
         vscode.workspace.onDidChangeConfiguration(event => {
@@ -54,7 +69,7 @@ export function activate(context: vscode.ExtensionContext): void {
         }),
         vscode.lm.registerMcpServerDefinitionProvider(providerId, {
             onDidChangeMcpServerDefinitions: changed.event,
-            provideMcpServerDefinitions() {
+            async provideMcpServerDefinitions() {
                 if (!vscode.workspace.isTrusted) {
                     return [];
                 }
@@ -67,6 +82,7 @@ export function activate(context: vscode.ExtensionContext): void {
                 }
                 try {
                     const { root, python } = installationPaths(context.extensionPath);
+                    await modelConnector.start();
                     const server = new vscode.McpStdioServerDefinition(
                         'devflow-workflows', python,
                         ['-m', 'devflow.mcp_server'],
@@ -75,7 +91,8 @@ export function activate(context: vscode.ExtensionContext): void {
                             PYTHONIOENCODING: 'utf-8',
                             PYTHONUTF8: '1',
                             DEVFLOW_INSTALLATION: root,
-                            DEVFLOW_MCP_WORKSPACE: folder.uri.fsPath
+                            DEVFLOW_MCP_WORKSPACE: folder.uri.fsPath,
+                            ...modelConnector.environment
                         }
                     );
                     server.cwd = vscode.Uri.file(root);

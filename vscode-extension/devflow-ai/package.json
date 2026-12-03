@@ -16,6 +16,10 @@
   "contributes": {
     "commands": [
       {
+        "command": "devflow-ai.connectCopilotModel",
+        "title": "DevFlow AI: Connect Copilot Model"
+      },
+      {
         "command": "devflow-ai.selectProject",
         "title": "DevFlow AI: Select Project"
       }

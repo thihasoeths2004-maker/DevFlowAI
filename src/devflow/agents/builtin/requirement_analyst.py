@@ -1,5 +1,6 @@
 
 import json
+import re
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -131,11 +132,24 @@ Produce a structured analysis following the required JSON format.
             ModelRequest(
                 system_message=system_message.strip(),
                 prompt=prompt.strip(),
+                response_schema=RequirementAnalysis.model_json_schema(),
             ),
             self._model_profile,
         )
 
-        analysis = self._parse_response(response.content)
+        try:
+            analysis = self._parse_response(response.content)
+        except ValueError as exc:
+            diagnostics = {
+                "model": response.model,
+                "mcp_role": response.metadata.get("mcp_role"),
+                "finish_reason": response.finish_reason,
+                "response_characters": len(response.content),
+                "response_preview": self._response_preview(response.content),
+            }
+            raise ValueError(
+                f"{exc} Response diagnostics: {json.dumps(diagnostics, ensure_ascii=True)}"
+            ) from exc
 
         return AgentResult(
             agent_id=self.agent_id,
@@ -148,6 +162,22 @@ Produce a structured analysis following the required JSON format.
                 "output_contract": "requirement_analysis_v1",
             },
         )
+
+    @staticmethod
+    def _response_preview(content: str) -> str:
+        """Return a bounded diagnostic to the requesting chat, never a full reply log."""
+        filtered = re.sub(
+            r"-----BEGIN [^-]*PRIVATE KEY-----.*?(?:-----END [^-]*PRIVATE KEY-----|$)",
+            "[REDACTED PRIVATE KEY]", content, flags=re.DOTALL,
+        )
+        filtered = re.sub(r"(?i)\bBearer\s+\S+", "Bearer [REDACTED]", filtered)
+        filtered = re.sub(
+            r'''(?i)\b(password|passwd|secret|api[_-]?key|access[_-]?token|token)\b["']?\s*[:=]\s*["']?[^\s"',;]+''',
+            r"\1=[REDACTED]", filtered,
+        )
+        filtered = re.sub(r'''https?://[^\s"'<>]+''', "[URL]", filtered)
+        filtered = re.sub(r"[A-Za-z0-9_+/=-]{24,}", "[REDACTED LONG VALUE]", filtered)
+        return filtered[:200]
 
     @staticmethod
     def _parse_response(content: str) -> RequirementAnalysis:

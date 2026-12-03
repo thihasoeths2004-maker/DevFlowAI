@@ -4,7 +4,7 @@ DevFlow connects Copilot Chat to a Python Requirement Analyst and focused Git to
 
 ## Current scope
 
-- Requirement Analyst runs through the existing Python registry/runtime and Copilot MCP model adapter.
+- Requirement Analyst runs through the existing Python registry/runtime, with a connected VS Code Copilot model or a compatible MCP sampling provider.
 - Git tools discover the repository, show branch/commit/changed filenames, list committed workflow paths, fetch updates, and push reviewed commits.
 - CI workflows are written manually in the target repository. GitHub executes them when their configured events occur.
 - The Python GitHub assessment agent, automatic workflow templates, and temporary draft/publication system have been removed for this smaller milestone.
@@ -21,9 +21,10 @@ src/devflow/
   agents/registry.py            Agent lookup and construction
   agents/runtime.py             Execute an agent with its model provider
   models/copilot.py             Model requests through the existing MCP session
+  models/vscode_copilot.py      Model requests through the connected VS Code extension
   projects/                     Project inventory and source evidence
   cli.py                        Local evidence exporter
-vscode-extension/devflow-ai/    Server configuration and Copilot instructions
+vscode-extension/devflow-ai/    Server configuration, model connector, Copilot instructions
 ```
 
 ## Setup on Windows
@@ -42,7 +43,9 @@ Open the DevFlow root in VS Code and press F5, selecting **Run DevFlow Extension
 
 For a packaged extension, set `devflow.installationPath` to the absolute DevFlow checkout. The default interpreter is that checkout's `.venv`; `devflow.pythonPath` can override it with an absolute interpreter path. The extension passes `DEVFLOW_INSTALLATION` and `DEVFLOW_MCP_WORKSPACE` separately. Diagnostics appear under **Output > DevFlow AI**.
 
-After updating Python server code, restart the MCP server. Choose **DevFlow Requirement Analyst** for requirements or **DevFlow Git Assistant** for Git operations. The extension still uses only MCP; there is no custom TypeScript/Python model bridge or duplicate native tool route.
+The extension starts its local model connector automatically when configuring MCP. Send your request using **DevFlow Requirement Analyst**; the first explicit agent request resolves the remembered model, or the first API-exposed Copilot model if none has been saved. Approve model access if VS Code asks. Successful model use is remembered across window restarts. The connector itself makes no model requests at startup. Use **DevFlow AI: Connect Copilot Model** only to choose/change a model or test access. Git tools do not require a model request.
+
+After updating Python server code, restart the MCP server. Choose **DevFlow Requirement Analyst** for requirements or **DevFlow Git Assistant** for Git operations. Tools and agent execution use MCP. The extension handles model calls through VS Code's API only; it does not duplicate Python agents or Git tools.
 
 ## Tools
 
@@ -61,13 +64,18 @@ After updating Python server code, restart the MCP server. Choose **DevFlow Requ
 Copilot -> run_devflow_agent("requirement-analyst")
         -> source-sharing consent -> bounded project evidence
         -> AgentRegistry -> AgentRuntime -> RequirementAnalystAgent.run()
-        -> CopilotModelProvider.generate() -> MCP session.create_message()
+        -> VSCodeCopilotProvider.generate() -> extension model connector
+        -> selected Copilot model's sendRequest()
         -> checked RequirementAnalysis -> AgentResult -> Copilot
 ```
 
-The Requirement Analyst implementation and model adapter are unchanged by the Git simplification. Only this Python agent is implemented; five other original agent definitions remain planned. Source evidence is filtered/redacted, but review your source-sharing requirements before granting consent.
+Only this Python agent is implemented; five other original agent definitions remain planned. Source evidence is filtered/redacted, and sharing requires per-request consent. Python prepares the request and validates the model's JSON output before returning success.
 
-A compatible host must support MCP model requests (sampling) and approve model access. No separate API key is required. The host selects the model. Unsupported clients, cancelled consent, declined model requests, and invalid responses produce explicit failures. The model request has a 120-second timeout; requirement evidence collection has a separate 90-second limit. Sampling support is host-dependent; see [VS Code documentation](https://code.visualstudio.com/api/extension-guides/ai/mcp#sampling).
+The extension connector uses `vscode.lm.selectChatModels` and `LanguageModelChat.sendRequest`. The chosen model must be exposed and permitted for this account through the extension API. The optional setup command tests access without sending project source. A normal agent request resolves the model after source-sharing consent. An unavailable remembered model produces an error rather than switching models silently. No separate API key is required. The loopback connection has a random per-session token; it accepts model text only and closes when the extension stops. See [VS Code's Language Model API](https://code.visualstudio.com/api/extension-guides/ai/language-model).
+
+Without the extension endpoint, `CopilotModelProvider` retains MCP sampling for compatible clients. The observed Copilot Fusion session rejected sampling with `400 The requested model is not supported`; normal chat working did not establish sampling access. Connector failures are explicit and never silently retry through sampling. The model request has a 120-second limit; evidence collection has a separate 90-second limit.
+
+To verify the live route, request requirement analysis using `run_devflow_agent` and confirm `status: "succeeded"`, `metadata.model_provider: "copilot-vscode"`, the actual model ID, and `metadata.output_contract: "requirement_analysis_v1"`. Automated tests verify the complete Python flow with fixture model responses, not live Copilot account availability.
 
 ## Fetch and push behavior
 

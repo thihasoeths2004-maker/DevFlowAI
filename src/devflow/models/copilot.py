@@ -44,13 +44,16 @@ class CopilotModelProvider:
             raise ValueError(
                 "The model profile does not match the Copilot MCP provider."
             )
+        # MCP clients may modify or omit systemPrompt. Keep the agent's request
+        # self-contained in the message body as well.
+        message = request.render_prompt()
         try:
             with fail_after(120):
                 response = await self._session.create_message(
                     messages=[
                         SamplingMessage(
                             role="user",
-                            content=TextContent(type="text", text=request.prompt),
+                            content=TextContent(type="text", text=message),
                         )
                     ],
                     system_prompt=request.system_message,
@@ -68,21 +71,61 @@ class CopilotModelProvider:
                 "The Copilot model request took more than 120 seconds."
             ) from exc
 
-        if response.role != "assistant" or not isinstance(
-            response.content, TextContent
-        ):
-            raise CopilotModelError("Copilot did not return a text analysis.")
-        if not response.content.text.strip():
-            raise CopilotModelError("Copilot returned an empty analysis.")
+        if response.stopReason in {"cancelled", "canceled"}:
+            raise CopilotModelError(
+                "The Copilot host reported that the model request was cancelled; "
+                "no analysis was returned. This does not establish who cancelled it. "
+                "Check the Copilot host logs for model-availability errors and review sampling approval. "
+                "Explicitly retry only when intended."
+            )
+
+        blocks = (
+            response.content
+            if isinstance(response.content, list)
+            else [response.content]
+        )
+        # Report shape only. Never include the model's reply or project evidence.
+        role = response.role if response.role in {"assistant", "user"} else "unknown"
+        block_types = sorted(
+            {
+                block.type
+                if getattr(block, "type", None)
+                in {"text", "image", "audio", "tool_use", "tool_result"}
+                else "unknown"
+                for block in blocks
+            }
+        )
+        shape = f"role={role}, content types={','.join(block_types) or 'none'}"
+        # MCP's result Role permits both values. The host owns the returned
+        # message; the selected agent validates its analysis content afterward.
+        if response.role not in {"assistant", "user"}:
+            raise CopilotModelError(
+                f"Copilot returned {shape}; expected an MCP user or assistant role."
+            )
         if response.stopReason == "maxTokens":
             raise CopilotModelError(
                 "Copilot reached its response limit before completing the analysis."
             )
+        if response.stopReason == "toolUse":
+            raise CopilotModelError(
+                "Copilot requested tool execution instead of a completed analysis. "
+                "DevFlow does not execute model-requested tools through this connection."
+            )
+        if not blocks:
+            raise CopilotModelError("Copilot returned an empty analysis.")
+        if any(not isinstance(block, TextContent) for block in blocks):
+            raise CopilotModelError(
+                f"Copilot did not return a text analysis ({shape}); expected text-only content."
+            )
+        content = "".join(block.text for block in blocks)
+        if not content.strip():
+            raise CopilotModelError("Copilot returned an empty analysis.")
         return ModelResponse(
             provider_id=self.provider_id,
-            content=response.content.text,
+            content=content,
             model=response.model,
             finish_reason=response.stopReason,
+            metadata={"mcp_role": response.role},
         )
 
     async def close(self) -> None:
